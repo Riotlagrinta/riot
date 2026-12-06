@@ -2609,6 +2609,8 @@ def monter_routes(app):
 
                     "ouvrir_application", "controler_media", "regler_volume",
 
+                    "enchainement_automix", "identifier_musique_fichier", "sortie_audio",
+
 
 
                     "verrouiller_pc", "eteindre_pc", "capture_screen"
@@ -3362,6 +3364,8 @@ def monter_routes(app):
 
                     "ouvrir_application", "controler_media", "regler_volume",
 
+                    "enchainement_automix", "identifier_musique_fichier", "sortie_audio",
+
 
 
                     "verrouiller_pc", "eteindre_pc", "capture_screen"
@@ -3490,6 +3494,8 @@ def monter_routes(app):
 
 
                     "ouvrir_application", "controler_media", "regler_volume",
+
+                    "enchainement_automix", "identifier_musique_fichier", "sortie_audio",
 
 
 
@@ -3679,6 +3685,8 @@ def monter_routes(app):
 
 
                     "ouvrir_application", "controler_media", "regler_volume",
+
+                    "enchainement_automix", "identifier_musique_fichier", "sortie_audio",
 
 
 

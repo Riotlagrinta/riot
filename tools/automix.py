@@ -1,20 +1,89 @@
-"""Outil AutoMix Pro pour Kéranos (Techniques DJ Authentiques).
+"""Outil AutoMix Pro pour RIOT / Kéranos (Pilotage MixFlow AI + repli local).
 
-Propose deux vrais styles de mixage professionnels :
-1. 'beatmatch' : Time-stretching, verrouillage des BPM et alignement de phase des kicks.
-2. 'echo_drop' : Coupure nette sur fin de phrase avec traînée d'écho analogique et drop percutant.
+Connecte RIOT au moteur MixFlow Audio Intelligence (:18080, Demucs 4 stems +
+TransitionCritic + Self-Play) avec repli automatique transparent vers
+AutoMixEngine / DJRoutineEngine local si le serveur MixFlow est hors ligne.
 """
-from pathlib import Path
+import logging
 import os
+from pathlib import Path
+from urllib.parse import urljoin
 import wave
 import numpy as np
+import requests
+from core.config import reglage
 from core.registre import outil
 from musique.automix_engine import AutoMixEngine
 from musique.dj_routine_engine import DJRoutineEngine
 
+LOG = logging.getLogger("riot.automix")
 _RACINE = Path(__file__).resolve().parent.parent
 _ENGINE = AutoMixEngine()
 _DJ_ENGINE = DJRoutineEngine()
+_DEFAULT_MIXFLOW_URL = "http://127.0.0.1:18080"
+
+
+def _mixflow_base_url() -> str:
+    url = str(reglage("mixflow.url", "") or os.environ.get("MIXFLOW_API_URL", "") or _DEFAULT_MIXFLOW_URL).strip()
+    return url.rstrip("/")
+
+
+def _tenter_mixflow_render(
+    f_a: Path,
+    f_b: Path,
+    nb_mesures: int,
+    dossier_sorties: Path,
+) -> tuple[str | None, str | None]:
+    """Tente un rendu AutoMix via le backend MixFlow (:18080).
+
+    Retourne (reponse_texte, None) si succès, ou (None, raison_repli) si indisponible.
+    """
+    base = _mixflow_base_url()
+    bars = max(2, min(32, int(nb_mesures or 8)))
+    try:
+        with f_a.open("rb") as fa, f_b.open("rb") as fb:
+            resp = requests.post(
+                f"{base}/v1/render-preview",
+                params={"bars": bars, "max_stretch": 0.08, "use_stems": "true"},
+                files={
+                    "track_a": (f_a.name, fa, "application/octet-stream"),
+                    "track_b": (f_b.name, fb, "application/octet-stream"),
+                },
+                timeout=(3.0, 180.0),
+            )
+        if not resp.ok:
+            raison = f"MixFlow HTTP {resp.status_code}"
+            LOG.warning("Repli local automix (%s): %s", raison, resp.text[:200])
+            return None, raison
+        payload = resp.json()
+        preview_url = str(payload.get("preview_url") or "").strip()
+        preview_id = str(payload.get("preview_id") or "mixflow").strip()
+        if not preview_url:
+            return None, "MixFlow preview_url absent"
+
+        wav_url = urljoin(f"{base}/", preview_url.lstrip("/"))
+        wav_resp = requests.get(wav_url, timeout=(3.0, 30.0))
+        if not wav_resp.ok or not wav_resp.content:
+            return None, f"Téléchargement WAV MixFlow échoué (HTTP {wav_resp.status_code})"
+
+        nom_out = f"mix_mixflow_{f_a.stem[:12]}_to_{f_b.stem[:12]}_{preview_id[:8]}.wav"
+        out_file = dossier_sorties / nom_out
+        out_file.write_bytes(wav_resp.content)
+
+        stem_fallback = payload.get("stem_fallback_reason")
+        mode_str = "MixFlow AI (Stems Demucs + Critic)" if not stem_fallback else f"MixFlow AI (Repli DSP: {stem_fallback})"
+        return (
+            f"[DJ MIX] **Mix généré via {mode_str} !**\n\n"
+            f"- **Piste 1** : {f_a.stem} ({payload.get('bpm_a', '?')} BPM)\n"
+            f"- **Piste 2** : {f_b.stem} ({payload.get('bpm_b', '?')} BPM)\n"
+            f"- **Stretch B** : {payload.get('stretch_rate_b', 1.0)}×\n"
+            f"- **Transition** : {payload.get('transition_sec', '?')} s ({payload.get('bars', bars)} mesures)\n"
+            f"- **Profil sélectionné** : {payload.get('selected_profile', 'n/a')}\n"
+            f"- **Fichier produit** : `{out_file.name}` dans `musique/mixes/`"
+        ), None
+    except (requests.RequestException, OSError, ValueError) as exc:
+        LOG.info("MixFlow hors ligne ou injoignable (%s), repli local.", exc)
+        return None, str(exc)
 
 _DOSSIERS_MUSIQUE = [
     _RACINE / "musique" / "a_mixer",
@@ -43,11 +112,12 @@ def _trouver_fichier_musique(recherche: str):
 
 @outil(
     nom="enchainement_automix",
-    description="Mixe deux morceaux avec une vraie technique de DJ professionnel : "
-                "'routine_brake' (Quick-mix club avec Stutter roll + arrêt de platine vinyle et drop direct), "
-                "'routine_backspin' (Quick-mix avec coup de platine en arrière et explosion sur le refrain), "
-                "'beatmatch' (verrouillage de tempo, time-stretch et kicks calés au millimètre) ou "
-                "'echo_drop' (effet écho/delay dub sur la fin de phrase et drop percutant).",
+    description="Mixe deux morceaux avec un moteur DJ professionnel : "
+                "'auto' (recommandé : délègue au moteur MixFlow AI avec Demucs Stems + Critic, repli local si hors ligne), "
+                "'beatmatch' (MixFlow AI ou verrouillage BPM/kicks local), "
+                "'routine_brake' (Quick-mix club avec Stutter roll + arrêt vinyle), "
+                "'routine_backspin' (Quick-mix avec coup de platine arrière), ou "
+                "'echo_drop' (écho dub sur fin de phrase et drop).",
     parametres={
         "type": "object",
         "properties": {
@@ -61,12 +131,12 @@ def _trouver_fichier_musique(recherche: str):
             },
             "technique": {
                 "type": "string",
-                "enum": ["routine_brake", "routine_backspin", "beatmatch", "echo_drop"],
-                "description": "Style de mix : 'routine_brake' (stutter roll + vinyl stop), 'routine_backspin' (rewind platine), 'beatmatch' (fondu en mesure), ou 'echo_drop' (écho radio)."
+                "enum": ["auto", "beatmatch", "echo_drop", "routine_brake", "routine_backspin"],
+                "description": "Style de mix : 'auto' (MixFlow AI Stems/Critic, défaut), 'beatmatch', 'echo_drop', 'routine_brake' ou 'routine_backspin'."
             },
             "nb_mesures": {
                 "type": "integer",
-                "description": "Pour le mode beatmatch : nombre de mesures pour la transition (4, 8 ou 16). Défaut: 8."
+                "description": "Nombre de mesures pour la transition (2 à 32, défaut: 8)."
             }
         },
         "required": ["morceau_a", "morceau_b"]
@@ -74,7 +144,7 @@ def _trouver_fichier_musique(recherche: str):
     mcp_expose=True,
     affichage="toujours"
 )
-def enchainement_automix(morceau_a: str, morceau_b: str, technique: str = "routine_brake", nb_mesures: int = 8):
+def enchainement_automix(morceau_a: str, morceau_b: str, technique: str = "auto", nb_mesures: int = 8):
     f_a = _trouver_fichier_musique(morceau_a)
     f_b = _trouver_fichier_musique(morceau_b)
 
@@ -83,11 +153,18 @@ def enchainement_automix(morceau_a: str, morceau_b: str, technique: str = "routi
     if not f_b:
         return f"Impossible de trouver le morceau '{morceau_b}' dans ta bibliothèque."
 
-    piste_a = _ENGINE.charger_piste(str(f_a))
-    piste_b = _ENGINE.charger_piste(str(f_b))
-
     dossier_sorties = _RACINE / "musique" / "mixes"
     dossier_sorties.mkdir(parents=True, exist_ok=True)
+
+    repli_note = ""
+    if technique in ("auto", "beatmatch"):
+        reponse_mixflow, raison_repli = _tenter_mixflow_render(f_a, f_b, nb_mesures, dossier_sorties)
+        if reponse_mixflow is not None:
+            return reponse_mixflow
+        repli_note = f"\n- **Note** : Repli local activé (MixFlow indisponible : {raison_repli})"
+
+    piste_a = _ENGINE.charger_piste(str(f_a))
+    piste_b = _ENGINE.charger_piste(str(f_b))
 
     if technique == "routine_brake":
         mix, sr, info = _DJ_ENGINE.creer_routine_club(piste_a, piste_b, cue_out_a_sec=34.8, cue_in_b_sec=28.5, style_fx="stutter_brake")
@@ -123,4 +200,5 @@ def enchainement_automix(morceau_a: str, morceau_b: str, technique: str = "routi
         f"{details}\n"
         f"- **Durée totale du set** : {duree_totale_min:.1f} minutes\n"
         f"- **Fichier produit** : `{out_file.name}` dans `musique/mixes/`"
+        f"{repli_note}"
     )

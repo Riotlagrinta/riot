@@ -42,8 +42,26 @@ def app():
     if _APP is None:
         from pathlib import Path
         from fastapi import FastAPI, Request
+        from fastapi.middleware.cors import CORSMiddleware
         from fastapi.responses import JSONResponse, Response
         _APP = FastAPI(title="RIOT")
+        _origines_dj = [
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+            "http://localhost:4173",
+            "http://127.0.0.1:4173",
+        ]
+        _extra_origins = reglage("mixflow.allowed_origins", []) or []
+        for _o in _extra_origins:
+            if isinstance(_o, str) and _o.strip() and _o.strip() not in _origines_dj:
+                _origines_dj.append(_o.strip())
+        _APP.add_middleware(
+            CORSMiddleware,
+            allow_origins=_origines_dj,
+            allow_credentials=True,
+            allow_methods=["GET", "POST"],
+            allow_headers=["*"],
+        )
         _RACINE = Path(__file__).resolve().parent.parent
 
         @_APP.get("/theme.css")
@@ -145,6 +163,11 @@ def app():
             monter_ws(_APP)                        # /stream (Twilio Media Streams)
         except Exception:
             LOG.exception("montage du websocket /stream")
+        try:
+            from core.dj_bridge import monter_routes as monter_dj_bridge
+            monter_dj_bridge(_APP)                # /api/dj/* + WS /ws/dj (MixFlow)
+        except Exception:
+            LOG.exception("montage du pont DJ MixFlow")
     return _APP
 
 

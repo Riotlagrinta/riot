@@ -797,6 +797,7 @@ def executer_ordre(phrase: str, historique_conversation: List[dict]):
             "browser_tabs", "browser_close_tabs", "browser_interact",
             "browser_click", "browser_type", "browser_scroll",
             "ouvrir_application", "controler_media", "regler_volume",
+            "enchainement_automix", "identifier_musique_fichier", "sortie_audio",
             "verrouiller_pc", "eteindre_pc", "capture_screen"
         }
         schemas = [s for s in tous_schemas if (s.get("name") in outils_code_cibles or str(s.get("name", "")).startswith("mcp_"))]

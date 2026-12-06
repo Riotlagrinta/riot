@@ -13,5 +13,18 @@ def definir_parleur(fonction):
 
 
 def parler(texte):
-    if _parleur is not None:
+    if _parleur is None:
+        return
+    try:
+        from core.dj_bridge import publier_evenement_dj
+        publier_evenement_dj("tts_duck", {"active": True})
+    except Exception:
+        pass
+    try:
         _parleur(texte)
+    finally:
+        try:
+            from core.dj_bridge import publier_evenement_dj
+            publier_evenement_dj("tts_duck", {"active": False})
+        except Exception:
+            pass

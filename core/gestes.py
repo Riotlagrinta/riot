@@ -158,11 +158,23 @@ def _traiter(geste):
         return
     _DERNIER = now
 
+    dj_clients = 0
+    try:
+        from core.dj_bridge import clients_dj_connectes, publier_evenement_dj
+        dj_clients = clients_dj_connectes()
+        if dj_clients > 0:
+            publier_evenement_dj("gesture", {"gesture": geste})
+    except Exception:
+        pass
+
     mapping = reglage("gestes.mapping", None) or _MAPPING_DEFAUT
     spec = mapping.get(geste)
     if not spec:
         return
     action = spec.get("action")
+    if dj_clients > 0 and action in ("play_pause", "swipe"):
+        # MixFlow connecté : il gère directement le transport / crossfade sur ces gestes.
+        return
     # GARDE-FOU : seules des actions sûres (N1/N2), jamais un outil N3.
     if action not in _ACTIONS_SURES:
         LOG.warning("gestes: action refusée (non sûre) : %r", action)
