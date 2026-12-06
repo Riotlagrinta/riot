@@ -164,3 +164,32 @@ def test_dj_bridge_websocket_and_gesture_broadcast(monkeypatch):
         gestes._traiter("swipe_droite")
         evt = ws.receive_json()
         assert evt == {"type": "gesture", "gesture": "swipe_droite"}
+
+
+def test_dj_playbook_diagnostics_and_keep_order():
+    from core import dj_bridge
+
+    # Grand écart BPM -> rupture Open Format (jamais de beatmatch long)
+    rupture = dj_bridge.analyser_transition_dj(
+        {"itemId": "a", "bpm": 90, "camelotKey": "8A", "vocalRatio": 0.1},
+        {"itemId": "b", "bpm": 130, "camelotKey": "8A", "vocalRatio": 0.1},
+    )
+    assert rupture["regime"] == "open_format_rupture"
+    assert "echo_out" in rupture["recommendedStrategies"]
+    assert "beatmatch_blend" not in rupture["recommendedStrategies"]
+
+    # Demi-temps 70 -> 140 BPM reconnu comme tempo compatible harmonique
+    half_time = dj_bridge.analyser_transition_dj(
+        {"itemId": "a", "bpm": 70, "camelotKey": "8A", "vocalRatio": 0.1},
+        {"itemId": "b", "bpm": 140, "camelotKey": "9A", "vocalRatio": 0.1},
+    )
+    assert half_time["bpmDiffPct"] == 0.0
+    assert half_time["regime"] == "harmonic_blend"
+
+    # Double chant élevé -> protection vocale forcée
+    vocal = dj_bridge.analyser_transition_dj(
+        {"itemId": "a", "bpm": 122, "camelotKey": "8A", "vocalRatio": 0.65},
+        {"itemId": "b", "bpm": 124, "camelotKey": "8A", "vocalRatio": 0.70},
+    )
+    assert vocal["regime"] == "vocal_protection"
+    assert vocal["forceSafe"] is True
