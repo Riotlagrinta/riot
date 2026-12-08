@@ -168,6 +168,11 @@ def app():
             monter_dj_bridge(_APP)                # /api/dj/* + WS /ws/dj (MixFlow)
         except Exception:
             LOG.exception("montage du pont DJ MixFlow")
+        try:
+            from core.partage import monter_routes as monter_partage
+            monter_partage(_APP)                  # /api/share/* (Partage LAN PC a PC hors-ligne)
+        except Exception:
+            LOG.exception("montage du module de partage LAN")
     return _APP
 
 

@@ -1606,6 +1606,78 @@ def test_tool_call_xml_parser_et_ancrage_sous_dossier(monkeypatch, tmp_path):
         cli._SESSION_CTX["projet_actif"] = ancien
 
 
+def test_partage_pc_a_pc_hors_ligne_sans_qr(tmp_path):
+    """Verifie le partage LAN PC a PC hors-ligne sans QR code (fichier, dossier zip, inbox, securite)."""
+    import io
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from core import partage, registre
+
+    partage.revoquer_partage()
+    try:
+        ips = partage.ips_lan()
+        assert isinstance(ips, list) and len(ips) >= 1
+
+        app = FastAPI()
+        partage.monter_routes(app)
+        client = TestClient(app)
+
+        # 1. Partage fichier unitaire (sans QR code)
+        src_file = tmp_path / "livrable.bin"
+        contenu = b"RIOT_OFFLINE_PC2PC_" * 500
+        src_file.write_bytes(contenu)
+        info = partage.creer_partage(str(src_file), duree_min=10)
+        assert "qr" not in str(info).lower() and "svg" not in str(info).lower()
+        assert info["commande_riot"].startswith('riot /receive "http://')
+
+        url_rel = "/api/share/" + info["url_principale"].split("/api/share/", 1)[1]
+        assert client.get(f"/api/share/{info['id']}?key=mauvaise").status_code == 403
+        r_ok = client.get(url_rel)
+        assert r_ok.status_code == 200 and r_ok.content == contenu
+        st = partage.lister_partages()
+        assert st["shares"][0]["telechargements"] == 1
+
+        # 2. Partage dossier zippe (exclusion .git / node_modules + nettoyage sur revocation)
+        proj = tmp_path / "mon_app"
+        (proj / "src").mkdir(parents=True)
+        (proj / ".git").mkdir()
+        (proj / "node_modules").mkdir()
+        (proj / "src" / "app.py").write_text("print('ok')\n", encoding="utf-8")
+        (proj / ".git" / "config").write_text("secret", encoding="utf-8")
+        (proj / "node_modules" / "dep.js").write_text("module", encoding="utf-8")
+
+        info_dir = partage.creer_partage(str(proj), duree_min=10)
+        assert info_dir["est_archive"] is True
+        url_dir = "/api/share/" + info_dir["url_principale"].split("/api/share/", 1)[1]
+        r_zip = client.get(url_dir)
+        assert r_zip.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(r_zip.content)) as zf:
+            noms = zf.namelist()
+            assert any(n.endswith("app.py") for n in noms)
+            assert not any(".git" in n or "node_modules" in n for n in noms)
+        assert partage.revoquer_partage(info_dir["id"]) == 1
+        assert client.get(url_dir).status_code == 404
+
+        # 3. Boite de reception LAN (anti-path-traversal sur nom de fichier)
+        boite = tmp_path / "inbox_dest"
+        inb = partage.creer_inbox(str(boite), duree_min=10)
+        assert "qr" not in str(inb).lower()
+        url_inb = "/api/share/inbox/" + inb["url_principale"].split("/api/share/inbox/", 1)[1]
+        assert client.put(f"/api/share/inbox/{inb['id']}?key=nope", content=b"x").status_code == 403
+        r_put = client.put(url_inb, content=b"DATA_PC_A", headers={"X-Riot-Filename": "../../evil.txt"})
+        assert r_put.status_code == 200 and r_put.json()["nom"] == "evil.txt"
+        assert (boite / "evil.txt").read_bytes() == b"DATA_PC_A"
+        assert not (tmp_path / "evil.txt").exists()
+
+        # 4. Outils agent bien enregistres
+        if not registre.tous():
+            registre.charger_outils()
+        for nom_outil in ("partager_fichier", "ouvrir_reception_lan", "recevoir_fichier", "envoyer_fichier_lan", "arreter_partage_lan"):
+            assert registre.get(nom_outil) is not None
+    finally:
+        partage.revoquer_partage()
+
+
 
 
 

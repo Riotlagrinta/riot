@@ -94,6 +94,20 @@ def main():
 
     # Mode 2 : Exécution d'un ordre unique en ligne de commande ou commande directe
     if args and not args[0].startswith("-"):
+        cmd_pre = args[0].lower()
+        if cmd_pre in ("/share", "share", "/partage", "/partager"):
+            from core import cli
+            cli.commande_share(" ".join(f'"{a}"' if " " in a else a for a in args[1:]), bloquer_si_autonome=True)
+            return
+        if cmd_pre in ("/receive", "receive", "/recevoir"):
+            from core import cli
+            cli.commande_receive(" ".join(f'"{a}"' if " " in a else a for a in args[1:]), bloquer_si_autonome=True)
+            return
+        if cmd_pre in ("/send", "send", "/envoyer"):
+            from core import cli
+            cli.commande_send(" ".join(f'"{a}"' if " " in a else a for a in args[1:]))
+            return
+
         from core import cli, registre, theme
         if not registre.tous():
             registre.charger_outils()

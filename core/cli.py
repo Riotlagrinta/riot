@@ -82,6 +82,7 @@ _COMMANDES_INTERNES = [
     "/ide",
     "/app", "/studio",
     "/file", "/fichier",
+    "/share", "/send", "/receive",
     "/trade", "/trader",
     "/swarm", "/pipeline",
     "/architect", "/engineer", "/test", "/tester", "/review", "/reviewer",
@@ -518,6 +519,9 @@ def commande_aide():
         f"  • [bold {sec}]/tokens[/bold {sec}]                : Affiche le décompte de tokens de la session\n"
         f"  • [bold {sec}]/pc[/bold {sec}]                    : Jauge processeur, mémoire vive et disques\n"
         f"  • [bold {sec}]/remote[/bold {sec}]                : Affiche les URL web mobile et tunnel 4G/5G\n"
+        f"  • [bold {sec}]/share <fichier>[/bold {sec}]       : Partage un fichier/dossier PC à PC sur LAN (sans Internet, sans QR)\n"
+        f"  • [bold {sec}]/receive [url] [dest][/bold {sec}] : Reçoit un fichier LAN (ou ouvre une boîte de réception si sans URL)\n"
+        f"  • [bold {sec}]/send <fichier> <url>[/bold {sec}]  : Pousse un fichier vers un autre PC RIOT en écoute\n"
         f"  • [bold {sec}]/clear[/bold {sec}]                 : Nettoie l'écran du terminal\n"
         f"  • [bold {sec}]/exit[/bold {sec}]                  : Quitte le terminal RIOT\n\n"
         f"[bold {acc}]Exemples d'ordres :[/bold {acc}]\n"
@@ -526,6 +530,158 @@ def commande_aide():
         "  • [italic]« Génère une maquette visuelle de dashboard fintech en thème sombre »[/italic]"
     )
     console.print(Panel(aide, title=f"[bold {acc}]RIOT CLI · GUIDE DES COMMANDES[/bold {acc}]", border_style=acc, box=ROUNDED))
+
+
+def _decouper_args_cli(arg: str) -> list[str]:
+    """Decoupe une ligne d'arguments en preservant les antislashs Windows."""
+    import shlex
+    brut = (arg or "").strip()
+    if not brut:
+        return []
+    try:
+        tokens = shlex.split(brut, posix=False)
+    except ValueError:
+        tokens = brut.split()
+    return [t.strip('"').strip("'") for t in tokens if t.strip('"').strip("'")]
+
+
+def _base_dir_partage() -> Optional[Path]:
+    p = _SESSION_CTX.get("projet_actif")
+    return p if isinstance(p, Path) else Path.cwd()
+
+
+def _attendre_session_partage(ident: str, mode: str) -> None:
+    """En execution autonome (`riot /share`), garde le serveur LAN actif jusqu'a Ctrl+C ou expiration."""
+    from core import partage
+    vus = 0
+    console.print("[dim]Serveur LAN actif hors-ligne. Appuyez sur Ctrl+C pour arrêter le partage.[/dim]")
+    try:
+        while True:
+            time.sleep(1.0)
+            st = partage.lister_partages()
+            cibles = st["shares"] if mode == "share" else st["inboxes"]
+            item = next((x for x in cibles if x["id"] == ident), None)
+            if not item:
+                console.print("[yellow]Partage expiré ou arrêté.[/yellow]")
+                break
+            evts = item.get("evenements") or []
+            if len(evts) > vus:
+                for ev in evts[vus:]:
+                    console.print(f"[bold green]✓ {ev}[/bold green]")
+                vus = len(evts)
+    except KeyboardInterrupt:
+        partage.revoquer_partage(ident)
+        console.print("\n[yellow]Partage LAN fermé proprement.[/yellow]")
+
+
+def commande_share(arg: str = "", bloquer_si_autonome: bool = False):
+    """Partage un fichier ou dossier sur le reseau local PC a PC (sans Internet, sans QR code)."""
+    from core import partage
+    p = _pal()
+    acc = p["cli_accent"]
+    sec = p["cli_warn"]
+    args = _decouper_args_cli(arg)
+
+    if not args or args[0].lower() in ("list", "ls", "status", "statut"):
+        st = partage.lister_partages()
+        if not st["shares"] and not st["inboxes"]:
+            console.print(f"[dim]Aucun partage LAN actif. Usage : [bold {sec}]/share <fichier_ou_dossier>[/bold {sec}][/dim]\n")
+            return
+        for s in st["shares"]:
+            console.print(f"  📤 [bold]{s['id']}[/bold] · {s['nom']} ({s['taille_octets']} o, {s['telechargements']} DL, {s['reste_sec']}s rest.)")
+        for b in st["inboxes"]:
+            console.print(f"  📥 [bold]{b['id']}[/bold] · {b['dossier']} ({len(b['recus'])} reçu(s), {b['reste_sec']}s rest.)")
+        console.print()
+        return
+
+    if args[0].lower() in ("stop", "close", "off", "rm"):
+        ident = args[1] if len(args) > 1 else ""
+        nb = partage.revoquer_partage(ident)
+        console.print(f"[bold green]✓ {nb} partage(s) LAN fermé(s).[/bold green]\n")
+        return
+
+    partage.demarrer_serveur_partage()
+    try:
+        res = partage.creer_partage(args[0], base_dir=_base_dir_partage())
+    except Exception as e:
+        console.print(f"[bold red]✕ Partage impossible : {e}[/bold red]\n")
+        return
+
+    autres = "\n".join(f"  [dim]IP alternative :[/dim] {u}" for u in res["urls"][1:4])
+    corps = (
+        f"[bold white]Fichier :[/bold white] {res['nom']} ({res['taille_octets']} octets"
+        f"{', archive ZIP auto' if res['est_archive'] else ''})\n"
+        f"[bold white]Validité :[/bold white] {res['expire_dans_min']} min · ID : [bold]{res['id']}[/bold]\n\n"
+        f"[bold {acc}]Commande à lancer sur l'autre PC (sans Internet) :[/bold {acc}]\n"
+        f"  [bold {sec}]{res['commande_riot']}[/bold {sec}]\n\n"
+        f"[dim]Ou sans RIOT (PowerShell / curl) :[/dim]\n"
+        f"  {res['commande_curl']}"
+    )
+    if autres:
+        corps += "\n\n" + autres
+    console.print(Panel(corps, title=f"[bold {acc}]PC ↔ PC · PARTAGE LAN HORS-LIGNE[/bold {acc}]", border_style=acc, box=ROUNDED))
+    if bloquer_si_autonome:
+        _attendre_session_partage(res["id"], "share")
+
+
+def commande_send(arg: str = ""):
+    """Envoie un fichier vers la boite de reception LAN d'un autre PC RIOT."""
+    from core import partage
+    args = _decouper_args_cli(arg)
+    if len(args) < 2:
+        console.print("[yellow]Usage : /send <fichier_ou_dossier> <url_reception_lan>[/yellow]\n")
+        return
+    try:
+        with console.status("[bold cyan]Envoi LAN PC → PC en cours...[/bold cyan]", spinner="dots"):
+            res = partage.envoyer_vers_inbox(args[0], args[1], base_dir=_base_dir_partage())
+        console.print(
+            f"[bold green]✓ Envoyé :[/bold green] {res['fichier_envoye']} "
+            f"({res['taille_octets']} octets en {res['duree_s']}s)\n"
+        )
+    except Exception as e:
+        console.print(f"[bold red]✕ Envoi échoué : {e}[/bold red]\n")
+
+
+def commande_receive(arg: str = "", bloquer_si_autonome: bool = False):
+    """Telecharge un fichier depuis une URL LAN, ou ouvre une boite de reception si aucune URL fournie."""
+    from core import partage
+    p = _pal()
+    acc = p["cli_accent"]
+    sec = p["cli_warn"]
+    args = _decouper_args_cli(arg)
+
+    if args and ("/api/share/" in args[0] or args[0].startswith(("http://", "https://")) or re.match(r"^\d{1,3}(?:\.\d{1,3}){3}[:/]", args[0])):
+        dest = args[1] if len(args) > 1 else None
+        try:
+            with console.status("[bold cyan]Réception LAN PC → PC en cours...[/bold cyan]", spinner="dots"):
+                res = partage.telecharger_partage(args[0], destination=dest, base_dir=_base_dir_partage())
+            console.print(
+                f"[bold green]✓ Fichier reçu :[/bold green] [bold white]{res['fichier']}[/bold white] "
+                f"({res['taille_octets']} octets en {res['duree_s']}s)\n"
+            )
+        except Exception as e:
+            console.print(f"[bold red]✕ Réception échouée : {e}[/bold red]\n")
+        return
+
+    dossier = args[0] if args else None
+    partage.demarrer_serveur_partage()
+    try:
+        res = partage.creer_inbox(dossier_dest=dossier, base_dir=_base_dir_partage())
+    except Exception as e:
+        console.print(f"[bold red]✕ Ouverture boîte de réception impossible : {e}[/bold red]\n")
+        return
+
+    corps = (
+        f"[bold white]Dossier cible :[/bold white] {res['dossier']}\n"
+        f"[bold white]Validité :[/bold white] {res['expire_dans_min']} min · ID : [bold]{res['id']}[/bold]\n\n"
+        f"[bold {acc}]Commande à lancer sur le PC émetteur (sans Internet) :[/bold {acc}]\n"
+        f"  [bold {sec}]{res['commande_riot']}[/bold {sec}]\n\n"
+        f"[dim]Ou sans RIOT (curl) :[/dim]\n"
+        f"  {res['commande_curl']}"
+    )
+    console.print(Panel(corps, title=f"[bold {acc}]PC ↔ PC · BOÎTE DE RÉCEPTION LAN[/bold {acc}]", border_style=acc, box=ROUNDED))
+    if bloquer_si_autonome:
+        _attendre_session_partage(res["id"], "inbox")
 
 
 def commande_changer_projet(arg: str):
@@ -798,7 +954,8 @@ def executer_ordre(phrase: str, historique_conversation: List[dict]):
             "browser_click", "browser_type", "browser_scroll",
             "ouvrir_application", "controler_media", "regler_volume",
             "enchainement_automix", "identifier_musique_fichier", "sortie_audio",
-            "verrouiller_pc", "eteindre_pc", "capture_screen"
+            "verrouiller_pc", "eteindre_pc", "capture_screen",
+            "partager_fichier", "ouvrir_reception_lan", "recevoir_fichier", "envoyer_fichier_lan", "arreter_partage_lan",
         }
         schemas = [s for s in tous_schemas if (s.get("name") in outils_code_cibles or str(s.get("name", "")).startswith("mcp_"))]
     else:
@@ -1263,6 +1420,18 @@ def lancer_terminal_interactif():
                 st = tunnel.statut_tunnel()
                 console.print(f"  📱 [bold white]Local :[/bold white] http://localhost:8790/mobile")
                 console.print(f"  🌐 [bold white]Distant :[/bold white] {st.get('url_publique') or 'En cours ou local seul'}")
+                continue
+            elif cmd in ("/share", "/partage", "/partager"):
+                parties = texte.split(maxsplit=1)
+                commande_share(parties[1] if len(parties) > 1 else "")
+                continue
+            elif cmd in ("/send", "/envoyer"):
+                parties = texte.split(maxsplit=1)
+                commande_send(parties[1] if len(parties) > 1 else "")
+                continue
+            elif cmd in ("/receive", "/recevoir"):
+                parties = texte.split(maxsplit=1)
+                commande_receive(parties[1] if len(parties) > 1 else "")
                 continue
             elif cmd.startswith("/model") or cmd.startswith("/fournisseur"):
                 from core import llm as llm_mod
